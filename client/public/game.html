@@ -1,0 +1,217 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>UNO Game Table</title>
+  <style>
+    body{font-family:Arial,Helvetica,sans-serif;background:#edf2f7;margin:0;padding:12px}
+    .topbar{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+    .board{display:flex;gap:18px;align-items:flex-start;max-width:1000px;margin:auto}
+    .players{width:300px;background:#fff;padding:12px;border-radius:8px}
+    .table{flex:1;background:#fff;padding:16px;border-radius:8px}
+    .hand{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+    .card{padding:8px 12px;border-radius:8px;border:1px solid #ddd;cursor:pointer;user-select:none;}
+    .topcard{display:inline-block;padding:14px 18px;border-radius:10px;border:2px solid #444;font-weight:700}
+    .controls{margin-top:12px;display:flex;gap:8px}
+    .modal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.4)}
+    .panel{background:#fff;padding:12px;border-radius:8px}
+    button:disabled{opacity:0.5;cursor:not-allowed}
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div><strong>UNO — Table</strong></div>
+    <div>
+      <button id="backLobby">Back to Lobby</button>
+    </div>
+  </div>
+
+  <div class="board">
+    <div class="players">
+      <h3>Players</h3>
+      <div id="playersArea"></div>
+    </div>
+
+    <div class="table">
+      <div>
+        <strong>Top card:</strong> <span id="topCard" class="topcard">-</span>
+      </div>
+
+      <div class="controls">
+        <button id="drawBtn">Draw</button>
+        <button id="declareUnoBtn">Declare UNO</button>
+        <button id="rematchBtn">Rematch</button>
+      </div>
+
+      <div style="margin-top:12px">
+        <strong>Your hand:</strong>
+        <div id="handArea" class="hand"></div>
+      </div>
+
+      <div id="log" style="margin-top:12px;background:#fafafa;padding:8px;border-radius:6px;height:140px;overflow:auto"></div>
+    </div>
+  </div>
+
+  <!-- modal color picker for wild -->
+  <div id="colorModal" class="modal">
+    <div class="panel">
+      <div>Choose color for Wild:</div>
+      <div style="margin-top:8px;display:flex;gap:8px">
+        <button data-color="red">Red</button>
+        <button data-color="yellow">Yellow</button>
+        <button data-color="green">Green</button>
+        <button data-color="blue">Blue</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const room = localStorage.getItem('uno_room') || 'room1';
+  const pid = localStorage.getItem('uno_pid') || null;
+  const url = `ws://${location.hostname}:8000/ws/${encodeURIComponent(room)}`;
+  let ws = new WebSocket(url);
+  let myId = null;
+  let myHand = [];
+  let lastState = null;
+  let pendingPlay = null;
+
+  const playersArea = document.getElementById('playersArea');
+  const handArea = document.getElementById('handArea');
+  const topCardEl = document.getElementById('topCard');
+  const drawBtn = document.getElementById('drawBtn');
+  const declareUnoBtn = document.getElementById('declareUnoBtn');
+  const rematchBtn = document.getElementById('rematchBtn');
+  const logDiv = document.getElementById('log');
+  const colorModal = document.getElementById('colorModal');
+
+  function log(msg) {
+    const d = document.createElement('div');
+    d.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+    logDiv.prepend(d);
+  }
+
+  ws.addEventListener('open', () => {
+    // initial join message: server expects JSON with {name, pid?}
+    const name = 'Player'; // fallback; server will update if pid exists
+    if (pid) ws.send(JSON.stringify({name, pid}));
+    else ws.send(JSON.stringify({name}));
+    log('connected to server');
+  });
+
+  ws.addEventListener('message', ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'joined') {
+      if (msg.pid) localStorage.setItem('uno_pid', msg.pid);
+    } else if (msg.type === 'lobby_state') {
+      // if page loaded accidentally while still in lobby -> go back
+      log('Back in lobby state');
+    } else if (msg.type === 'state') {
+      // main game state
+      lastState = msg.state;
+      const you = msg.you;
+      myId = you.id;
+      myHand = you.hand || [];
+      renderState(lastState, you);
+    } else if (msg.type === 'game_over') {
+      alert('Game over. Winner: ' + msg.winner.name);
+      log('Game over: winner ' + msg.winner.name);
+    }
+  });
+
+  ws.addEventListener('close', ()=> log('socket closed'));
+  ws.addEventListener('error', ()=> log('socket error'));
+
+  // ping keepalive
+  setInterval(()=> {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:'ping'}));
+  }, 25000);
+
+  function renderState(state, you) {
+    // players
+    playersArea.innerHTML = '';
+    (state.players || []).forEach(p => {
+      const div = document.createElement('div');
+      div.style.padding = '6px 0';
+      div.textContent = `${p.name} — ${p.count} cards`;
+      // allow calling UNO by clicking name
+      div.addEventListener('click', ()=> {
+        if (p.id !== myId) {
+          if (confirm('Call UNO on ' + p.name + '?')) {
+            ws.send(JSON.stringify({type:'call_uno', target: p.id}));
+            log('Called UNO on ' + p.name);
+          }
+        }
+      });
+      if (state.turn === p.id) div.style.fontWeight = '700';
+      playersArea.appendChild(div);
+    });
+
+    // top card
+    const top = state.top;
+    topCardEl.textContent = top ? ((top.setColor ? top.setColor : top.color) + ' ' + top.rank) : '-';
+
+    // hand
+    handArea.innerHTML = '';
+    myHand.forEach((c, i) => {
+      const b = document.createElement('div');
+      b.className = 'card';
+      b.textContent = `${c.color} ${c.rank}`;
+      b.addEventListener('click', ()=> onPlay(i));
+      handArea.appendChild(b);
+    });
+
+    // show whose turn
+    if (state.turn === myId) log('It\'s your turn');
+  }
+
+  function onPlay(index) {
+    const card = myHand[index];
+    if (!card) return;
+    if (card.color === 'wild') {
+      // show modal to pick color
+      pendingPlay = {index};
+      colorModal.style.display = 'flex';
+      return;
+    }
+    // ask if UNO declaration (if playing to 1 card)
+    const willUno = (myHand.length - 1 === 1) ? confirm('Declare UNO? Click OK to declare UNO') : false;
+    ws.send(JSON.stringify({type:'play', index, color: null, uno: willUno}));
+    log('Played card index ' + index);
+  }
+
+  // color modal handlers
+  colorModal.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', ()=> {
+      const color = btn.getAttribute('data-color');
+      if (!pendingPlay) return;
+      ws.send(JSON.stringify({type:'play', index: pendingPlay.index, color, uno: (myHand.length-1===1)}));
+      pendingPlay = null;
+      colorModal.style.display = 'none';
+      log('Played wild with color ' + color);
+    });
+  });
+
+  drawBtn.addEventListener('click', ()=> {
+    ws.send(JSON.stringify({type:'draw'}));
+    log('Requested draw');
+  });
+
+  declareUnoBtn.addEventListener('click', ()=> {
+    ws.send(JSON.stringify({type:'declare_uno'}));
+    log('Declared UNO');
+  });
+
+  rematchBtn.addEventListener('click', ()=> {
+    ws.send(JSON.stringify({type:'rematch'}));
+    log('Requested rematch (goes to lobby)');
+  });
+
+  document.getElementById('backLobby').addEventListener('click', ()=> {
+    // simply go back to lobby (client-side)
+    window.location.href = 'lobby.html';
+  });
+})();
+</script>
+</body>
+</html>
